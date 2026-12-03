@@ -29,5 +29,6 @@ jobs:
           pip install -r requirements.txt
           pip install pytest httpx
 
-      - name: Run API tests
-        run: python -m pytest tests/test_api.py -v
+      
+      - name: Run API and evaluation contract tests
+        run: python -m pytest tests/ -v

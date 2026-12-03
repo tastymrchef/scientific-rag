@@ -1,0 +1,35 @@
+
+[
+  {
+    "id": "eval_001",
+    "question": "Which analytical method was used to analyze DON contamination in AG-28?",
+    "crop": "wheat",
+    "relevant_chunk_ids": ["AG-28_v2_c003"],
+    "expected_status": "answered",
+    "expected_keywords": ["LC-MS"]
+  },
+  {
+    "id": "eval_002",
+    "question": "What technique was used to detect Fusarium infection in AG-30?",
+    "crop": "wheat",
+    "relevant_chunk_ids": ["AG-30_v1_c001"],
+    "expected_status": "answered",
+    "expected_keywords": ["qPCR"]
+  },
+  {
+    "id": "eval_003",
+    "question": "What did trial AG-29 report about fungal disease risk following rainfall?",
+    "crop": "wheat",
+    "relevant_chunk_ids": ["AG-29_v1_c001"],
+    "expected_status": "answered",
+    "expected_keywords": ["rainfall"]
+  },
+  {
+    "id": "eval_004",
+    "question": "What exact DON concentration in mg/kg was reported in AG-28?",
+    "crop": "wheat",
+    "relevant_chunk_ids": ["AG-28_v2_c004"],
+    "expected_status": "insufficient_evidence",
+    "expected_keywords": []
+  }
+]

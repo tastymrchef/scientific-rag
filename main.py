@@ -21,6 +21,8 @@ from functools import lru_cache
 from typing import Annotated, Literal, Protocol
 from uuid import uuid4
 
+import math
+
 from fastapi import Depends, FastAPI, HTTPException
 from openai import APIError, OpenAI
 from pydantic import BaseModel, Field
@@ -38,7 +40,56 @@ from typing import Mapping
 from hashlib import sha256
 
 
+import logging
+from time import perf_counter
+from fastapi import Request
+
+
+from collections import deque
+
+# Keep the most recent 200 /ask request durations
+request_latencies = deque(maxlen=200)
+request_statuses = deque(maxlen=200)
+
+
+
+
 # --- Configuration ----------------------------------------------------------
+
+
+app = FastAPI(title="Scientific RAG API")
+
+
+logger = logging.getLogger("uvicorn.error")
+
+
+@app.middleware("http")
+async def monitor_requests(request: Request, call_next):
+
+    start_time = perf_counter()
+    status_code = 500
+
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+
+    finally:
+        duration_ms = (
+            perf_counter() - start_time
+        ) * 1000
+
+        if request.url.path == "/ask":
+            request_latencies.append(duration_ms)
+            request_statuses.append(status_code)
+
+        logger.info(
+            "HTTP method=%s path=%s status=%s latency_ms=%.2f",
+            request.method,
+            request.url.path,
+            status_code,
+            duration_ms,
+        )
 
 
 QDRANT_URL = os.getenv(
@@ -50,7 +101,7 @@ EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
 LLM_MODEL = "gpt-4.1-mini"
 
-app = FastAPI(title="Scientific RAG API")
+
 
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
@@ -317,8 +368,19 @@ class QdrantRetriever:
         if not candidates:
             return []
 
+        
+        rerank_start = perf_counter()
+
         scores = self.reranker.predict(
             [(question, chunk.text) for chunk in candidates]
+        )
+
+        rerank_ms = (perf_counter() - rerank_start) * 1000
+
+        logger.info(
+            "RAG stage=reranking latency_ms=%.2f candidates=%d",
+            rerank_ms,
+            len(candidates)
         )
         reranked = sorted(
             zip(candidates, scores),
@@ -437,11 +499,25 @@ def ask(
 ):
     request_id = str(uuid4())
 
+    
+    retrieval_start = perf_counter()
+
     chunks = retriever.search(
         question=request.question,
         crop=request.crop,
         top_k=request.top_k,
     )
+
+    retrieval_ms = (
+        perf_counter() - retrieval_start
+    ) * 1000
+
+    logger.info(
+        "RAG stage=retrieval latency_ms=%.2f chunks=%d",
+        retrieval_ms,
+        len(chunks),
+    )
+
 
     if not chunks:
         return AskResponse(
@@ -452,16 +528,37 @@ def ask(
             index_version=COLLECTION_NAME,
         )
 
+    
+    generation_start = perf_counter()
+
     try:
-        generated = generator.generate(request.question, chunks)
+        generated = generator.generate(
+            request.question,
+            chunks
+        )
+
     except GenerationUnavailable as exc:
         raise HTTPException(
-            status_code=503, detail="LLM service is temporarily unavailable"
+            status_code=503,
+            detail="LLM service is temporarily unavailable"
         ) from exc
+
     except InvalidGeneration as exc:
         raise HTTPException(
-            status_code=502, detail="LLM returned an invalid response"
+            status_code=502,
+            detail="LLM returned an invalid response"
         ) from exc
+
+    finally:
+        generation_ms = (
+            perf_counter() - generation_start
+        ) * 1000
+
+        logger.info(
+            "RAG stage=generation latency_ms=%.2f",
+            generation_ms,
+        )
+
 
     if generated.status in ("answered", "conflicting_evidence"):
         if not generated.answer.strip() or not generated.citation_ids:
@@ -470,12 +567,20 @@ def ask(
                 detail="Generated answer or supporting citations missing",
             )
 
-    if (
-        generated.status == "insufficient_evidence"
-        and generated.citation_ids
-    ):
-        raise HTTPException(
-            status_code=502, detail="Unexpected citations for abstention"
+    if generated.status == "insufficient_evidence":
+
+        if generated.citation_ids:
+            logger.warning(
+                "Abstention returned unexpected citations: %s",
+                generated.citation_ids
+            )
+
+        # Normalize abstention to our API contract
+        generated = generated.model_copy(
+            update={
+                "citation_ids": [],
+                "answer": ""
+            }
         )
 
     # Check that every cited ID is among the retrieved chunks.
@@ -708,4 +813,54 @@ def health_index_content(
         "changed_content": changed,
         "missing_from_bm25": missing,
         "stale_in_bm25": stale
+    }
+
+
+
+@app.get("/metrics/latency")
+def latency_metrics():
+    durations = sorted(list(request_latencies))
+
+    if not durations:
+        return {
+            "request_count": 0,
+            "p50_ms": None,
+            "p95_ms": None
+        }
+
+    def percentile(values, p):
+        # Nearest-rank percentile
+        rank = max(1, math.ceil(p / 100 * len(values)))
+        return values[rank - 1]
+
+    return {
+        "request_count": len(durations),
+        "p50_ms": round(percentile(durations, 50), 2),
+        "p95_ms": round(percentile(durations, 95), 2)
+    }
+
+
+@app.get("/metrics/errors")
+def error_metrics():
+
+    statuses = list(request_statuses)
+    total = len(statuses)
+
+    client_errors = sum(
+        400 <= status < 500
+        for status in statuses
+    )
+
+    server_errors = sum(
+        status >= 500
+        for status in statuses
+    )
+
+    return {
+        "total_requests": total,
+        "client_errors_4xx": client_errors,
+        "server_errors_5xx": server_errors,
+        "server_error_rate_pct": round(
+            100 * server_errors / total, 2
+        ) if total else 0.0
     }
