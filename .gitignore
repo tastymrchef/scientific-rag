@@ -1,0 +1,20 @@
+
+# Secrets
+.env
+.env.*
+
+# Virtual environments
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local data and artifacts
+data/
+
+# Editor settings
+.vscode/
+.idea/

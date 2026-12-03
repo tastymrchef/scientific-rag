@@ -1,0 +1,9 @@
+﻿
+fastapi
+uvicorn
+pydantic
+qdrant-client
+sentence-transformers
+rank-bm25
+openai
+python-dotenv
